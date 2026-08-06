@@ -225,6 +225,10 @@
         </div>
       </div>
       <div class="field-group" style="margin-bottom: 10px;">
+        <label style="display: block; font-weight: bold; color: var(--primary); margin-bottom: 5px;">👤 定位者</label>
+        <input type="text" id="locator" placeholder="記錄這次追蹤的人（會記住並附在報表中）" style="width: 100%; padding: 10px; font-size: 16px; border: 1.5px solid var(--card-border); border-radius: 8px; box-sizing: border-box;">
+      </div>
+      <div class="field-group" style="margin-bottom: 10px;">
         <label style="display: block; font-weight: bold; color: var(--primary); margin-bottom: 5px;">🧭 偏角修正 (磁北轉真北)</label>
         <input type="number" id="declination" value="-4.5" style="width: 80px; padding: 8px; font-size: 18px; border: 1.5px solid var(--card-border); border-radius: 8px; text-align: center;">
         <span style="font-size: 0.9rem; color: var(--muted);">° (固定預設 -4.5，除非手動更改)</span>
@@ -381,6 +385,13 @@
       loadSession(currentSubject);
       refreshSubjectOptions();
       document.getElementById('sessionNote').addEventListener('input', () => saveCurrentSession());
+
+      // 定位者：全域記憶（不綁個體、清除資料時保留）
+      const locatorInput = document.getElementById('locator');
+      locatorInput.value = localStorage.getItem('wildlife_locator') || '';
+      locatorInput.addEventListener('input', e => {
+        localStorage.setItem('wildlife_locator', e.target.value);
+      });
     }
 
     // 清除地圖上的計算圖層（觀測點、射線、預測標記、誤差圓）
@@ -945,8 +956,10 @@
       
       const mainSubjectId = currentSubject || '未命名';
       const sessionNote = document.getElementById('sessionNote').value.trim();
+      const locator = document.getElementById('locator').value.trim();
       let text = `【野生動物三角定位觀測紀錄】\n`;
       text += `🐾 個體編號：${mainSubjectId}\n`;
+      if (locator) text += `👤 定位者：${locator}\n`;
       if (sessionNote) text += `📝 備註：${sessionNote}\n`;
       text += `--------------------------------\n`;
       text += `觀測資料（日期,時間,緯度,經度,方位角,Gain,強度,活動）：\n`;
