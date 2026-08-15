@@ -272,6 +272,8 @@
     let errorCircle = null;
     let actualMarker = null;
     let actualLine = null;
+    let obsLayers = [];          // 觀測點標記與方位線
+    let predictionMarker = null; // 預測位置標記
 
     // 兩座標間的地表直線距離（公尺，Haversine）
     function metersBetween(lat1, lon1, lat2, lon2) {
@@ -310,9 +312,10 @@
       currentPrediction = s.prediction || null;
       currentActual = s.actual || null;
       localStorage.setItem('wildlife_current_subject', currentSubject);
-      renderInputTable();
+      clearPrediction();          // 清掉前一個個體的預測標記
+      renderInputTable();         // 重畫本個體的觀測點與方位線（含到訪點）
       updateResultDisplay(true);
-      clearCalcLayers();
+      drawActual();               // 重畫本個體的實際位置（或清除）
       updateActualDisplay();
     }
 
@@ -394,15 +397,54 @@
       });
     }
 
-    // 清除地圖上的計算圖層（觀測點、射線、預測標記、誤差圓）
-    function clearCalcLayers() {
-      map.eachLayer(layer => {
-        if (layer instanceof L.Marker || layer instanceof L.Polyline) map.removeLayer(layer);
-      });
+    // 清除觀測點標記與方位線
+    function clearObsLayers() {
+      obsLayers.forEach(l => map.removeLayer(l));
+      obsLayers = [];
+    }
+    // 清除預測位置標記與誤差圓
+    function clearPrediction() {
+      if (predictionMarker) { map.removeLayer(predictionMarker); predictionMarker = null; }
       if (errorCircle) { map.removeLayer(errorCircle); errorCircle = null; }
-      actualMarker = null; // 已隨上面一併移除，重畫時再建立
-      actualLine = null;
+    }
+    // 清除地圖上所有計算圖層（觀測點、射線、預測、誤差圓、實際位置連線）
+    function clearCalcLayers() {
+      clearObsLayers();
+      clearPrediction();
+      if (actualMarker) { map.removeLayer(actualMarker); actualMarker = null; }
+      if (actualLine) { map.removeLayer(actualLine); actualLine = null; }
       drawActual();
+    }
+
+    // 依目前所有紀錄重畫觀測標記：有方位角→彩色點＋方位線（單筆也畫）；
+    // 無方位角（含強度0的到訪點）→灰色空心點。刪除/新增後即時反映，避免舊點殘留。
+    function drawObservationMarkers() {
+      clearObsLayers();
+      recordedPoints.forEach((p, idx) => {
+        const lat = parseFloat(p.lat);
+        const lon = parseFloat(p.lon);
+        if (isNaN(lat) || isNaN(lon)) return;
+        const bStr = p.bearing;
+        const bearing = parseFloat(bStr);
+        const hasBearing = !(bStr === '' || bStr === undefined || bStr === null)
+          && !isNaN(bearing) && bearing >= 0 && bearing <= 360;
+        if (hasBearing) {
+          const color = `hsl(${Math.round(bearing % 360)}, 80%, 45%)`;
+          const dot = L.circleMarker([lat, lon], { radius: 6, color: color, fillColor: color, fillOpacity: 0.9 })
+            .addTo(map).bindPopup(`觀測點 ${idx + 1}<br>方位角: ${bearing}°`);
+          const angle = bearingToRadians(bearing);
+          const endLat = lat + Math.cos(angle) * 0.15;
+          const endLon = lon + Math.sin(angle) * 0.15;
+          const ray = L.polyline([[lat, lon], [endLat, endLon]], { color: color, weight: 3 }).addTo(map);
+          obsLayers.push(dot, ray);
+        } else {
+          // 無方位角的到訪點：灰色空心點，讓你知道去過哪裡
+          const dot = L.circleMarker([lat, lon], {
+            radius: 6, color: '#7d8a80', fillColor: '#cfd6cf', fillOpacity: 0.85, weight: 2
+          }).addTo(map).bindPopup(`到訪點 ${idx + 1}（無方位角）`);
+          obsLayers.push(dot);
+        }
+      });
     }
 
     // 顯示計算結果（含誤差半徑）
@@ -571,6 +613,7 @@
 
     function renderInputTable() {
       if (typeof stopLiveCompass === 'function') stopLiveCompass(true); // 重繪前先鎖定進行中的指南針讀值
+      if (typeof map !== 'undefined') drawObservationMarkers(); // 即時反映地圖：刪除的點消失、到訪點顯示
       const list = document.getElementById('recordList');
       list.innerHTML = '';
 
@@ -780,26 +823,25 @@
     }
 
     function displayPointsAndCalculate(points) {
-      clearCalcLayers();
+      drawObservationMarkers();  // 畫出所有觀測點與方位線（單筆方位角也畫）
+      clearPrediction();
       showCurrentLocationOnMap();
 
+      // 收集有效方位線
       const validLines = [];
-      points.forEach((p, idx) => {
+      points.forEach(p => {
         const lat = parseFloat(p.lat);
         const lon = parseFloat(p.lon);
         const bearing = parseFloat(p.bearing);
-        if (!isNaN(lat) && !isNaN(lon) && !isNaN(bearing)) {
+        if (!isNaN(lat) && !isNaN(lon) && !isNaN(bearing) && bearing >= 0 && bearing <= 360) {
           validLines.push(lineFromPointBearing(lat, lon, bearing));
-          const color = `hsl(${Math.round(bearing % 360)}, 80%, 45%)`;
-          L.circleMarker([lat, lon], { radius: 6, color: color, fillColor: color, fillOpacity: 0.9 })
-            .addTo(map).bindPopup(`觀測點 ${idx + 1}<br>方位角: ${bearing}°`);
-          
-          const angle = bearingToRadians(bearing);
-          const endLat = lat + Math.cos(angle) * 0.15;
-          const endLon = lon + Math.sin(angle) * 0.15;
-          L.polyline([[lat, lon], [endLat, endLon]], { color: color, weight: 3 }).addTo(map);
         }
       });
+
+      // 所有含座標的點，供縮放參考
+      const allCoords = points
+        .map(p => [parseFloat(p.lat), parseFloat(p.lon)])
+        .filter(c => !isNaN(c[0]) && !isNaN(c[1]));
 
       let intersections = [];
       for (let i = 0; i < validLines.length; i++) {
@@ -810,11 +852,10 @@
       }
 
       if (intersections.length > 0) {
+        // 兩條以上方位線 → 交會估算預測位置
         const avgLat = intersections.reduce((sum, p) => sum + p[0], 0) / intersections.length;
         const avgLon = intersections.reduce((sum, p) => sum + p[1], 0) / intersections.length;
 
-        // 估位誤差圓：各交點到平均位置的標準距離（RMS，公尺）
-        // 圓越小代表射線交會越集中；此為精密度指標，非與真實位置的誤差
         let errorRadius = null;
         if (intersections.length >= 2) {
           const mPerDegLat = 111320;
@@ -832,22 +873,33 @@
         }
 
         currentPrediction = { lat: avgLat, lon: avgLon, r: errorRadius };
-        L.marker([avgLat, avgLon]).addTo(map)
+        predictionMarker = L.marker([avgLat, avgLon]).addTo(map)
           .bindPopup(`🎯 預測位置<br>${avgLat.toFixed(5)}, ${avgLon.toFixed(5)}`).openPopup();
 
-        // 地圖縮放以交會點為主：涵蓋所有射線交點（含預測位置）
         map.fitBounds(L.latLngBounds(intersections), { padding: [40, 40], maxZoom: 15 });
-
-        drawActual();              // 若已標記實際位置，重畫連線
-        saveCurrentSession();
-        updateResultDisplay();
-        renderDistance();
       } else {
+        // 不足兩條方位線：只畫方位線／到訪點，不估算預測位置
         currentPrediction = null;
-        saveCurrentSession();
-        updateResultDisplay();
-        renderDistance();
+        if (validLines.length === 1) {
+          const l = validLines[0];
+          document.getElementById('pointTable').innerHTML =
+            '🧭 只有一條方位線：地圖已畫出可能方位（需 2 條以上方位角才能交會估算位置）';
+          // 縮放到觀測點與方位線末端
+          const angle = bearingToRadians(l.bearing);
+          const endLat = l.lat + Math.cos(angle) * 0.15;
+          const endLon = l.lon + Math.sin(angle) * 0.15;
+          map.fitBounds(L.latLngBounds([[l.lat, l.lon], [endLat, endLon]]), { padding: [40, 40], maxZoom: 13 });
+        } else if (allCoords.length > 0) {
+          document.getElementById('pointTable').innerHTML =
+            '📍 尚無方位角，地圖已標出到訪點（灰點）';
+          map.fitBounds(L.latLngBounds(allCoords), { padding: [40, 40], maxZoom: 14 });
+        }
       }
+
+      drawActual();              // 若已標記實際位置，重畫連線
+      saveCurrentSession();
+      if (currentPrediction) updateResultDisplay();
+      renderDistance();
     }
 
     function processInput() {
@@ -857,14 +909,12 @@
       }
 
       let hasError = false;
-      let errorMessage = '⚠️ 交點計算失敗！請檢查以下錯誤：\n\n';
-      let bearingCount = 0;
+      let errorMessage = '⚠️ 部分方位角無效，請檢查：\n\n';
 
       for (let i = 0; i < recordedPoints.length; i++) {
         let valStr = recordedPoints[i].bearing;
 
-        // 方位角留白＝無訊號紀錄（例如該點收不到訊號、強度記 0）：
-        // 保留在資料表與報表中，但不參與交點計算
+        // 方位角留白＝無訊號／到訪紀錄：地圖上以灰點標出，不畫方位線
         if (valStr === '' || valStr === undefined || valStr === null) {
           continue;
         }
@@ -873,8 +923,6 @@
         if (isNaN(b) || b < 0 || b > 360) {
           hasError = true;
           errorMessage += `• 第 ${i + 1} 筆觀測：方位角 (${valStr}) 無效，必須在 0~360 之間\n`;
-        } else {
-          bearingCount++;
         }
       }
 
@@ -884,11 +932,7 @@
         return;
       }
 
-      if (bearingCount < 2) {
-        alert('至少需要 2 筆有填方位角的觀測才能進行交點計算。\n（方位角留白的紀錄視為無訊號點，不參與計算）');
-        return;
-      }
-
+      // 一條方位角就畫方位線、無方位角就標到訪點；兩條以上才估算交會位置
       displayPointsAndCalculate(recordedPoints);
     }
 
