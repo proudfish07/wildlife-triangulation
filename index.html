@@ -428,14 +428,21 @@
         const bearing = parseFloat(bStr);
         const hasBearing = !(bStr === '' || bStr === undefined || bStr === null)
           && !isNaN(bearing) && bearing >= 0 && bearing <= 360;
+        // 強度=1：有收到訊號但未顯示強度 → 方位線僅供參考，不納入交點計算
+        const refOnly = hasBearing && parseFloat(p.strength) === 1;
         if (hasBearing) {
           const color = `hsl(${Math.round(bearing % 360)}, 80%, 45%)`;
-          const dot = L.circleMarker([lat, lon], { radius: 6, color: color, fillColor: color, fillOpacity: 0.9 })
-            .addTo(map).bindPopup(`觀測點 ${idx + 1}<br>方位角: ${bearing}°`);
+          const dot = refOnly
+            ? L.circleMarker([lat, lon], { radius: 6, color: color, fillColor: '#fff', fillOpacity: 1, weight: 2 })
+                .addTo(map).bindPopup(`觀測點 ${idx + 1}<br>方位角: ${bearing}°<br>（僅參考，強度=1，未納入計算）`)
+            : L.circleMarker([lat, lon], { radius: 6, color: color, fillColor: color, fillOpacity: 0.9 })
+                .addTo(map).bindPopup(`觀測點 ${idx + 1}<br>方位角: ${bearing}°`);
           const angle = bearingToRadians(bearing);
           const endLat = lat + Math.cos(angle) * 0.15;
           const endLon = lon + Math.sin(angle) * 0.15;
-          const ray = L.polyline([[lat, lon], [endLat, endLon]], { color: color, weight: 3 }).addTo(map);
+          const ray = L.polyline([[lat, lon], [endLat, endLon]],
+            refOnly ? { color: color, weight: 3, dashArray: '6 5', opacity: 0.85 }
+                    : { color: color, weight: 3 }).addTo(map);
           obsLayers.push(dot, ray);
         } else {
           // 無方位角的到訪點：灰色空心點，讓你知道去過哪裡
@@ -827,13 +834,14 @@
       clearPrediction();
       showCurrentLocationOnMap();
 
-      // 收集有效方位線
+      // 收集有效方位線（排除強度=1的「僅參考」紀錄）
       const validLines = [];
       points.forEach(p => {
         const lat = parseFloat(p.lat);
         const lon = parseFloat(p.lon);
         const bearing = parseFloat(p.bearing);
-        if (!isNaN(lat) && !isNaN(lon) && !isNaN(bearing) && bearing >= 0 && bearing <= 360) {
+        const refOnly = parseFloat(p.strength) === 1;
+        if (!isNaN(lat) && !isNaN(lon) && !isNaN(bearing) && bearing >= 0 && bearing <= 360 && !refOnly) {
           validLines.push(lineFromPointBearing(lat, lon, bearing));
         }
       });
