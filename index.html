@@ -121,6 +121,18 @@
       font-size: 0.85rem; color: var(--muted); margin-bottom: 8px;
     }
     .rec-no { font-weight: bold; color: var(--primary); }
+    /* 列入計算的勾選框（靠右） */
+    .rec-include {
+      margin-left: auto; display: flex; align-items: center; gap: 4px;
+      font-size: 0.8rem; color: var(--muted); cursor: pointer; user-select: none;
+    }
+    .rec-include input { width: 17px; height: 17px; margin: 0; cursor: pointer; flex: 0 0 auto; }
+    .rec-include.is-excluded { color: var(--danger); font-weight: bold; }
+    /* 交會明細（可收合） */
+    .pair-detail { margin-top: 8px; font-weight: normal; color: var(--primary-dark); }
+    .pair-detail summary { cursor: pointer; font-size: 0.85rem; color: var(--muted); }
+    .pair-detail > div { font-size: 0.85rem; padding: 2px 0 2px 6px; font-family: inherit; }
+    .pair-hint { color: var(--muted); font-size: 0.78rem !important; line-height: 1.5; margin-top: 4px; }
     /* 第二層：經緯度座標（可修改） */
     .rec-coords { display: flex; gap: 8px; margin-bottom: 8px; }
     /* 第三層：方位角、Gain、強度、活動、刪除 */
@@ -416,6 +428,13 @@
       drawActual();
     }
 
+    // 這筆紀錄的訊號強度夠不夠格進交點計算？
+    // 只有填了數字且 > 1 才算數：空白與 0 都代表沒有有效訊號，1 代表收得到但沒有強度值。
+    function usableStrength(s) {
+      const v = parseFloat(s);
+      return !isNaN(v) && v > 1;
+    }
+
     // 依目前所有紀錄重畫觀測標記：有方位角→彩色點＋方位線（單筆也畫）；
     // 無方位角（含強度0的到訪點）→灰色空心點。刪除/新增後即時反映，避免舊點殘留。
     function drawObservationMarkers() {
@@ -428,18 +447,25 @@
         const bearing = parseFloat(bStr);
         const hasBearing = !(bStr === '' || bStr === undefined || bStr === null)
           && !isNaN(bearing) && bearing >= 0 && bearing <= 360;
-        // 強度=1：有收到訊號但未顯示強度 → 方位線僅供參考，不納入交點計算
-        const refOnly = hasBearing && parseFloat(p.strength) === 1;
+        // 只有「強度 > 1」的紀錄才進交點計算：
+        //   強度 = 1  → 有收到訊號但沒有強度值，僅供參考
+        //   強度 = 0 或空白 → 視為沒有有效訊號，不納入（與 vhf_dem_locate.py 的判定一致）
+        // p.excluded：現場判斷這條方向不可信（地形反射等），手動排除，但強度值原樣保留
+        const excluded = p.excluded === true;
+        const refOnly = hasBearing && (!usableStrength(p.strength) || excluded);
         if (hasBearing) {
           const color = `hsl(${Math.round(bearing % 360)}, 80%, 45%)`;
+          const why = excluded ? '手動排除，未納入計算'
+                    : (parseFloat(p.strength) === 1 ? '僅參考，強度=1，未納入計算'
+                                                    : '強度為 0 或空白，未納入計算');
           const dot = refOnly
             ? L.circleMarker([lat, lon], { radius: 6, color: color, fillColor: '#fff', fillOpacity: 1, weight: 2 })
-                .addTo(map).bindPopup(`觀測點 ${idx + 1}<br>方位角: ${bearing}°<br>（僅參考，強度=1，未納入計算）`)
+                .addTo(map).bindPopup(`觀測點 ${idx + 1}<br>方位角: ${bearing}°<br>（${why}）`)
             : L.circleMarker([lat, lon], { radius: 6, color: color, fillColor: color, fillOpacity: 0.9 })
                 .addTo(map).bindPopup(`觀測點 ${idx + 1}<br>方位角: ${bearing}°`);
           const angle = bearingToRadians(bearing);
           const endLat = lat + Math.cos(angle) * 0.15;
-          const endLon = lon + Math.sin(angle) * 0.15;
+          const endLon = lon + Math.sin(angle) * 0.15 / lonScale(lat);  // 經度方向要除以 cos(緯度)，畫出來才是真方位
           const ray = L.polyline([[lat, lon], [endLat, endLon]],
             refOnly ? { color: color, weight: 3, dashArray: '6 5', opacity: 0.85 }
                     : { color: color, weight: 3 }).addTo(map);
@@ -454,6 +480,24 @@
       });
     }
 
+    // 每一對方位線的交會角與交點偏離 —— 夾角小的那幾對最會把誤差半徑撐大，
+    // 這裡只呈現、不自動排除；要排除請用紀錄卡片上的「列入計算」勾選框。
+    function pairBreakdownHTML(pred) {
+      if (!pred || !pred.pairs || !pred.pairs.length) return '';
+      const rows = pred.pairs.map(q => {
+        const warn = q.ang < 20;
+        const style = warn ? ' style="color:var(--danger);font-weight:bold;"' : '';
+        const dev = (q.dev == null) ? '' : `　偏離質心 ${Math.round(q.dev)} m`;
+        return `<div${style}>#${q.a} × #${q.b}　交會角 ${q.ang.toFixed(0)}°${dev}${warn ? '　⚠ 偏小' : ''}</div>`;
+      }).join('');
+      const skip = pred.degenerate
+        ? `<div style="color:var(--danger);">⚠ 另有 ${pred.degenerate} 對方位線幾乎重疊（夾角 &lt;0.5°），交點無意義，已略過</div>` : '';
+      return `<details class="pair-detail"><summary>方位線兩兩交會明細（${pred.lines} 條、${pred.pairs.length} 對）</summary>`
+           + rows + skip
+           + `<div class="pair-hint">交會角越小，交點沿著方位線滑動得越厲害。若某一對明顯在拖累結果，`
+           + `可在上方紀錄卡片取消勾選「列入計算」，原始數值會完整保留。</div></details>`;
+    }
+
     // 顯示計算結果（含誤差半徑）
     function updateResultDisplay(fromSaved = false) {
       const el = document.getElementById('pointTable');
@@ -461,7 +505,8 @@
         const rText = (currentPrediction.r != null)
           ? `<br>誤差半徑（交點標準距離）：約 ${Math.round(currentPrediction.r)} 公尺`
           : '';
-        el.innerHTML = `🎯 交點平均預測位置${fromSaved ? '（上次計算結果）' : ''}：<br>緯度: ${currentPrediction.lat.toFixed(5)} / 經度: ${currentPrediction.lon.toFixed(5)}${rText}`;
+        el.innerHTML = `🎯 交點平均預測位置${fromSaved ? '（上次計算結果）' : ''}：<br>緯度: ${currentPrediction.lat.toFixed(5)} / 經度: ${currentPrediction.lon.toFixed(5)}${rText}`
+                     + pairBreakdownHTML(currentPrediction);
       } else {
         el.innerHTML = '';
       }
@@ -652,6 +697,29 @@
 
         meta.appendChild(noEl);
         meta.appendChild(dtEl);
+
+        // 列入計算：取消勾選＝這條方位線不進交點計算，但強度等原始數值完全保留
+        const incWrap = document.createElement('label');
+        incWrap.className = 'rec-include';
+        const incBox = document.createElement('input');
+        incBox.type = 'checkbox';
+        incBox.checked = !(p.excluded === true);
+        const incCap = document.createElement('span');
+        const syncIncLabel = () => {
+          incCap.textContent = incBox.checked ? '列入計算' : '已排除';
+          incWrap.classList.toggle('is-excluded', !incBox.checked);
+        };
+        incBox.onchange = () => {
+          recordedPoints[idx].excluded = !incBox.checked;
+          syncIncLabel();
+          savePointsToStorage();
+          drawObservationMarkers();   // 即時反映：排除的方位線改成虛線空心點
+        };
+        syncIncLabel();
+        incWrap.appendChild(incBox);
+        incWrap.appendChild(incCap);
+        meta.appendChild(incWrap);
+
         card.appendChild(meta);
 
         // --- 第二層：經緯度座標（可修改） ---
@@ -813,9 +881,15 @@
       }
     }
     
+    // 經度方向的長度縮放：同樣 1 度，經度方向只有緯度方向的 cos(緯度) 倍
+    // （北緯 22.9 約 0.921）。交點是在 (經度, 緯度) 的「度數」平面上解的，
+    // 若直接把 sin/cos(方位角) 當成經緯度增量，方位線會被拉偏最多約 2.4°，
+    // 交點與誤差半徑都會失真 —— 因此經度分量要先除以 cos(緯度)。
+    function lonScale(lat) { return Math.cos(lat * Math.PI / 180); }
+
     function lineFromPointBearing(lat, lon, bearing) {
       const angle = bearingToRadians(bearing);
-      const dx = Math.sin(angle);
+      const dx = Math.sin(angle) / lonScale(lat);
       const dy = Math.cos(angle);
       return { x: lon, y: lat, dx, dy, lat, lon, bearing };
     }
@@ -834,15 +908,17 @@
       clearPrediction();
       showCurrentLocationOnMap();
 
-      // 收集有效方位線（排除強度=1的「僅參考」紀錄）
+      // 收集有效方位線：只收強度 > 1 的紀錄，並排除手動取消「列入計算」的紀錄
       const validLines = [];
-      points.forEach(p => {
+      points.forEach((p, i) => {
         const lat = parseFloat(p.lat);
         const lon = parseFloat(p.lon);
         const bearing = parseFloat(p.bearing);
-        const refOnly = parseFloat(p.strength) === 1;
+        const refOnly = !usableStrength(p.strength) || p.excluded === true;
         if (!isNaN(lat) && !isNaN(lon) && !isNaN(bearing) && bearing >= 0 && bearing <= 360 && !refOnly) {
-          validLines.push(lineFromPointBearing(lat, lon, bearing));
+          const ln = lineFromPointBearing(lat, lon, bearing);
+          ln.no = i + 1;            // 對應紀錄卡片上的 #編號
+          validLines.push(ln);
         }
       });
 
@@ -851,11 +927,23 @@
         .map(p => [parseFloat(p.lat), parseFloat(p.lon)])
         .filter(c => !isNaN(c[0]) && !isNaN(c[1]));
 
+      // 兩條方位線的夾角（0–90°）。夾角越小，交點沿線滑動得越厲害、位置越不可信。
+      function crossAngle(b1, b2) {
+        let a = Math.abs(b1 - b2) % 180;
+        return Math.min(a, 180 - a);
+      }
+
       let intersections = [];
+      const pairInfo = [];     // 每一對的夾角，算完質心後再補上偏離距離
+      let degenerate = 0;      // 夾角 <0.5°：兩條線幾乎重疊，交點無意義，直接跳過
       for (let i = 0; i < validLines.length; i++) {
         for (let j = i + 1; j < validLines.length; j++) {
+          const ang = crossAngle(validLines[i].bearing, validLines[j].bearing);
+          if (ang < 0.5) { degenerate++; continue; }
           const inter = getIntersection(validLines[i], validLines[j]);
-          if (inter) intersections.push(inter);
+          if (!inter) { degenerate++; continue; }
+          intersections.push(inter);
+          pairInfo.push({ a: validLines[i].no, b: validLines[j].no, ang: ang, p: inter });
         }
       }
 
@@ -880,7 +968,17 @@
           }).addTo(map).bindPopup(`誤差半徑（交點標準距離）：約 ${Math.round(errorRadius)} 公尺`);
         }
 
-        currentPrediction = { lat: avgLat, lon: avgLon, r: errorRadius };
+        // 每一對交點離質心多遠 —— 讓你自己判斷哪一對在拖累結果
+        const mLat = 111320, mLon = 111320 * Math.cos(avgLat * Math.PI / 180);
+        pairInfo.forEach(q => {
+          const dy = (q.p[0] - avgLat) * mLat, dx = (q.p[1] - avgLon) * mLon;
+          q.dev = Math.sqrt(dx * dx + dy * dy);
+          delete q.p;
+        });
+        pairInfo.sort((u, v) => u.ang - v.ang);   // 夾角最小的排最前面
+
+        currentPrediction = { lat: avgLat, lon: avgLon, r: errorRadius,
+                              pairs: pairInfo, lines: validLines.length, degenerate: degenerate };
         predictionMarker = L.marker([avgLat, avgLon]).addTo(map)
           .bindPopup(`🎯 預測位置<br>${avgLat.toFixed(5)}, ${avgLon.toFixed(5)}`).openPopup();
 
@@ -981,9 +1079,10 @@
             lat: currentLat, 
             lon: currentLon,
             bearing: '', 
-            gain: '', 
-            strength: '', 
-            isActive: '否'
+            gain: '',
+            strength: '',
+            isActive: '否',
+            excluded: false
           });
           
           // 儲存並重新渲染表格，這會讓數值出現在畫面上
@@ -1020,11 +1119,23 @@
         // 輸出自動記錄的日期、時間與經緯度
         text += `${i+1}. ${p.date},${p.time},${p.lat},${p.lon},${p.bearing || ''},${p.gain || ''},${p.strength || ''},${p.isActive || '否'}\n`;
       });
-      
+
+      // 手動排除的紀錄：欄位原樣輸出（強度不動），另外列出是哪幾筆沒進計算
+      const excludedNos = recordedPoints
+        .map((p, i) => (p.excluded === true ? i + 1 : null))
+        .filter(n => n !== null);
+      if (excludedNos.length) {
+        text += `\n🚫 手動排除未列入計算：第 ${excludedNos.join('、')} 筆（原始數值已保留）\n`;
+      }
+
       if (currentPrediction) {
         text += `\n🎯 預測位置：\n緯度: ${currentPrediction.lat.toFixed(5)}, 經度: ${currentPrediction.lon.toFixed(5)}\n`;
         if (currentPrediction.r != null) {
           text += `誤差半徑（交點標準距離）：約 ${Math.round(currentPrediction.r)} 公尺\n`;
+        }
+        if (currentPrediction.pairs && currentPrediction.pairs.length) {
+          const minAng = Math.min(...currentPrediction.pairs.map(q => q.ang));
+          text += `方位線 ${currentPrediction.lines} 條／交會 ${currentPrediction.pairs.length} 對，最小交會角 ${minAng.toFixed(0)}°\n`;
         }
         text += `Google地圖：https://www.google.com/maps?q=${currentPrediction.lat.toFixed(5)},${currentPrediction.lon.toFixed(5)}\n`;
       }
