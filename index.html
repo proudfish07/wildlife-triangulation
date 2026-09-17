@@ -966,6 +966,7 @@
             radius: errorRadius, color: '#d32f2f', weight: 2, dashArray: '6 4',
             fillColor: '#d32f2f', fillOpacity: 0.08
           }).addTo(map).bindPopup(`誤差半徑（交點標準距離）：約 ${Math.round(errorRadius)} 公尺`);
+          errorCircle.bringToBack();   // 誤差圓壓到最底層，讓觀測點與方位線可以被點選
         }
 
         // 每一對交點離質心多遠 —— 讓你自己判斷哪一對在拖累結果
