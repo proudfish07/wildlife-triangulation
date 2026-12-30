@@ -145,6 +145,13 @@
       text-align: center; font-size: 1rem;
     }
     .rec-field input:focus { outline: none; border-color: var(--primary); }
+    .rec-field select {
+      width: 100%; box-sizing: border-box; padding: 8px 4px;
+      border: 1.5px solid var(--card-border); border-radius: 8px;
+      text-align: center; font-size: 1rem; background: #fff; cursor: pointer;
+    }
+    .rec-field select:focus { outline: none; border-color: var(--primary); }
+    .rec-card:nth-child(even) .rec-field select { background: #fff; }
     .rec-bearing { flex: 1.7; }
     .bearing-group { display: flex; gap: 4px; }
     .bearing-group input { flex: 1; }
@@ -776,20 +783,51 @@
         bWrap.appendChild(bGroup);
         inputs.appendChild(bWrap);
 
-        [['gain', 'Gain'], ['strength', '強度']].forEach(([key, cap]) => {
+        // Gain：滾輪選單（3 的倍數，39–138），手機上為原生滾輪，避免打錯
+        {
           const wrap = document.createElement('label');
           wrap.className = 'rec-field';
           const capEl = document.createElement('span');
-          capEl.textContent = cap;
-          const inp = document.createElement('input');
-          inp.type = 'number';
-          inp.step = 'any';
-          inp.value = (p[key] !== null && p[key] !== undefined) ? p[key] : '';
-          inp.oninput = () => { recordedPoints[idx][key] = inp.value; savePointsToStorage(); };
+          capEl.textContent = 'Gain';
+          const sel = document.createElement('select');
+          const cur = (p.gain !== null && p.gain !== undefined) ? String(p.gain) : '';
+          const opts = [['', '—']];
+          for (let v = 39; v <= 138; v += 3) opts.push([String(v), String(v)]);
+          if (cur !== '' && !opts.some(o => o[0] === cur)) opts.push([cur, cur + '（既有值）']);
+          opts.forEach(([val, label]) => {
+            const o = document.createElement('option');
+            o.value = val; o.textContent = label;
+            if (val === cur) o.selected = true;
+            sel.appendChild(o);
+          });
+          sel.onchange = () => { recordedPoints[idx].gain = sel.value; savePointsToStorage(); };
           wrap.appendChild(capEl);
-          wrap.appendChild(inp);
+          wrap.appendChild(sel);
           inputs.appendChild(wrap);
-        });
+        }
+        // 強度：滾輪選單（0／1／40–80），手機上為原生滾輪，避免打錯
+        {
+          const wrap = document.createElement('label');
+          wrap.className = 'rec-field';
+          const capEl = document.createElement('span');
+          capEl.textContent = '強度';
+          const sel = document.createElement('select');
+          const cur = (p.strength !== null && p.strength !== undefined) ? String(p.strength) : '';
+          const opts = [['', '—'], ['0', '0（無訊號）'], ['1', '1（微弱訊號）']];
+          for (let v = 40; v <= 80; v++) opts.push([String(v), String(v)]);
+          // 相容：若既有值不在清單內（例如舊資料），補一個選項以免顯示不出來
+          if (cur !== '' && !opts.some(o => o[0] === cur)) opts.push([cur, cur + '（既有值）']);
+          opts.forEach(([val, label]) => {
+            const o = document.createElement('option');
+            o.value = val; o.textContent = label;
+            if (val === cur) o.selected = true;
+            sel.appendChild(o);
+          });
+          sel.onchange = () => { recordedPoints[idx].strength = sel.value; savePointsToStorage(); drawObservationMarkers(); };
+          wrap.appendChild(capEl);
+          wrap.appendChild(sel);
+          inputs.appendChild(wrap);
+        }
         // 活動：是（綠）／否（紅）
         const aWrap = document.createElement('div');
         aWrap.className = 'rec-field';
@@ -966,6 +1004,7 @@
             radius: errorRadius, color: '#d32f2f', weight: 2, dashArray: '6 4',
             fillColor: '#d32f2f', fillOpacity: 0.08
           }).addTo(map).bindPopup(`誤差半徑（交點標準距離）：約 ${Math.round(errorRadius)} 公尺`);
+          errorCircle.bringToBack();   // 誤差圓壓到最底層，讓觀測點與方位線可以被點選
         }
 
         // 每一對交點離質心多遠 —— 讓你自己判斷哪一對在拖累結果
@@ -1034,6 +1073,24 @@
 
       if (hasError) {
         alert(errorMessage);
+        renderInputTable();
+        return;
+      }
+
+      // 強度必填檢查：有填方位角的紀錄，強度不可空白（必須明確填 0／1／或實際值）
+      // 0＝無訊號、1＝僅參考、>1＝納入計算。純到訪點（無方位角）不受此限。
+      const missingStrength = [];
+      for (let i = 0; i < recordedPoints.length; i++) {
+        const bStr = recordedPoints[i].bearing;
+        const hasBearing = !(bStr === '' || bStr === undefined || bStr === null);
+        const sStr = recordedPoints[i].strength;
+        const sBlank = (sStr === '' || sStr === undefined || sStr === null);
+        if (hasBearing && sBlank) missingStrength.push(i + 1);
+      }
+      if (missingStrength.length) {
+        alert('⚠️ 以下紀錄有方位角但「強度」空白，請先填寫再計算：\n\n'
+          + `第 ${missingStrength.join('、')} 筆\n\n`
+          + '強度代碼：0＝無訊號　1＝微弱訊號（僅參考）　>1＝正式納入計算');
         renderInputTable();
         return;
       }
